@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use lsp_types::ReferencesRequest;
 use lsp_types::{Location, ReferenceParams, Uri};
-use ty_ide::find_references;
+use ty_ide::{ReferenceSearchScope, find_references};
 use ty_project::{ProjectDatabase, SemanticDb as _};
 
 use crate::document::{PositionExt, ToLink};
@@ -51,9 +51,13 @@ impl BackgroundDocumentRequestHandler for ReferencesRequestHandler {
 
         let include_declaration = params.context.include_declaration;
 
-        let Some(references_result) =
-            find_references(db, db.program_file(file), offset, include_declaration)
-        else {
+        let Some(references_result) = find_references(
+            db,
+            db.program_file(file),
+            offset,
+            include_declaration,
+            ReferenceSearchScope::Project,
+        ) else {
             return Ok(None);
         };
 
