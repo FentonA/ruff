@@ -839,10 +839,8 @@ mod tests {
 
     use anyhow::Context;
     use pep440_rs::Version;
-    use ruff_db::Db as _;
     use ruff_db::files::{File, system_path_to_file};
-    use ruff_db::system::{DbWithTestSystem, DbWithWritableSystem, SystemPath};
-    use salsa::Setter;
+    use ruff_db::system::{DbWithTestSystem, DbWithWritableSystem, SystemPath, SystemPathBuf};
     use salsa::plumbing::AsId;
     use serde_json::{Value, json};
     use ty_module_resolver::{ImportingFile, ModuleName, resolve_module};
@@ -850,13 +848,13 @@ mod tests {
     use ty_static::EnvVars;
 
     use super::{
-        UvMetadata, UvMetadataError, UvWorkspace, apply_sync_result, script_environment,
-        script_sync_task,
+        UvMetadataError, UvWorkspace, apply_sync_result, script_environment, script_sync_task,
     };
     use crate::db::testing::TestDb;
     use crate::metadata::Options;
     use crate::metadata::options::EnvironmentOptions;
     use crate::metadata::value::RelativePathBuf;
+    use crate::uv::testing::{apply_metadata, as_script, dependency_fixture};
     use crate::{Db as _, ProjectMetadata};
 
     #[test]
@@ -1020,14 +1018,13 @@ mod tests {
 
     #[test]
     fn dependency_metadata_changes_recheck_unchanged_imports() -> anyhow::Result<()> {
-        let root = dependency_project_root();
-        let path = root.join("script.py");
-        let mut db = dependency_test_db(root)?;
+        let (mut db, path, declared_metadata) = script_test_environment()?;
         let indirect = dependency_script("['parent']");
         db.write_dedented(path.as_str(), &indirect)?;
         let file = system_path_to_file(&db, &path)?;
-        let indirect_metadata = dependency_metadata(root, &path, &["parent"]);
-        apply_dependency_metadata(&mut db, file, &indirect_metadata)?;
+        let mut indirect_metadata = declared_metadata.clone();
+        indirect_metadata["resolution"]["app"]["dependencies"] = json!([{"id": "parent"}]);
+        apply_metadata(&mut db, &indirect_metadata)?;
         assert_missing_leaf(&db, file);
 
         // Before synchronization, dependency checks keep using the previous declarations.
@@ -1036,8 +1033,7 @@ mod tests {
             &dependency_script("['parent', 'leaf-distribution']"),
         )?;
         assert_missing_leaf(&db, file);
-        let declared_metadata = dependency_metadata(root, &path, &["parent", "leaf"]);
-        apply_dependency_metadata(&mut db, file, &declared_metadata)?;
+        apply_metadata(&mut db, &declared_metadata)?;
         assert!(db.check_file(file).is_empty());
 
         db.write_dedented(path.as_str(), &indirect)?;
@@ -1046,7 +1042,7 @@ mod tests {
 
         // Only the synchronization result changes after the preceding check. Its dependency
         // declarations must invalidate the cached diagnostic even though `Program` is unchanged.
-        apply_dependency_metadata(&mut db, file, &indirect_metadata)?;
+        apply_metadata(&mut db, &indirect_metadata)?;
         assert_eq!(db.program_file(file).program(&db).as_id(), program);
         assert_missing_leaf(&db, file);
         Ok(())
@@ -1054,16 +1050,13 @@ mod tests {
 
     #[test]
     fn reports_import_of_removed_but_still_installed_dependency() -> anyhow::Result<()> {
-        let root = dependency_project_root();
-        let path = root.join("script.py");
-        let mut db = dependency_test_db(root)?;
+        let (mut db, path, declared_metadata) = script_test_environment()?;
         db.write_dedented(
             path.as_str(),
             &dependency_script("['parent', 'leaf-distribution']"),
         )?;
         let file = system_path_to_file(&db, &path)?;
-        let declared_metadata = dependency_metadata(root, &path, &["parent", "leaf"]);
-        apply_dependency_metadata(&mut db, file, &declared_metadata)?;
+        apply_metadata(&mut db, &declared_metadata)?;
         assert!(db.check_file(file).is_empty());
 
         db.write_dedented(path.as_str(), &dependency_script("[]"))?;
@@ -1072,15 +1065,15 @@ mod tests {
 
         // Nothing depends on `leaf-distribution` anymore, but `import leaf` still resolves.
         // uv gives the installed package a new ID because it is now unmanaged.
-        let mut unmanaged_metadata = dependency_metadata(root, &path, &[]);
+        let mut unmanaged_metadata = declared_metadata;
         unmanaged_metadata["resolution"] = json!({
-            "script+test": {"kind": "script", "dependencies": []}
+            "app": {"kind": "script", "dependencies": []}
         });
         unmanaged_metadata["environment"]["packages"] = json!({
             "unmanaged-id": {"name": "leaf-distribution", "editable": false}
         });
         unmanaged_metadata["modules"]["leaf"]["owners"] = json!([{"package_id": "unmanaged-id"}]);
-        apply_dependency_metadata(&mut db, file, &unmanaged_metadata)?;
+        apply_metadata(&mut db, &unmanaged_metadata)?;
         assert_eq!(db.program_file(file).program(&db).as_id(), program);
         assert_missing_leaf(&db, file);
         Ok(())
@@ -1102,35 +1095,23 @@ mod tests {
         );
     }
 
-    fn dependency_project_root() -> &'static SystemPath {
-        SystemPath::new(if cfg!(windows) {
+    fn script_test_environment() -> anyhow::Result<(TestDb, SystemPathBuf, Value)> {
+        let root = SystemPath::new(if cfg!(windows) {
             "C:/project"
         } else {
             "/project"
-        })
-    }
-
-    fn dependency_test_db(root: &SystemPath) -> anyhow::Result<TestDb> {
-        let environment = root.join(".venv");
-        let site_packages = environment.join(if cfg!(windows) {
-            "Lib/site-packages"
-        } else {
-            "lib/python3.13/site-packages"
         });
         let metadata = ProjectMetadata::new("test", root.to_path_buf());
-        let mut db = TestDb::new(metadata);
-        db.write_dedented(
-            environment.join("pyvenv.cfg").as_str(),
-            &format!(
-                r#"
-                home = {root}
-                include-system-site-packages = false
-                version = 3.13.5
-                "#,
-            ),
+        let db = TestDb::new(metadata);
+        let path = root.join("script.py");
+        let mut input = dependency_fixture(
+            db.test_system(),
+            root,
+            [("parent", vec![]), ("leaf-distribution", vec!["leaf"])],
         )?;
-        db.write_file(site_packages.join("leaf.py"), "")?;
-        Ok(db)
+        as_script(&mut input, &path);
+        input["resolution"]["parent"]["dependencies"] = json!([{"id": "leaf-distribution"}]);
+        Ok((db, path, input))
     }
 
     fn dependency_script(dependencies: &str) -> String {
@@ -1149,46 +1130,6 @@ mod tests {
             import leaf
             "#
         )
-    }
-
-    fn dependency_metadata(root: &SystemPath, path: &SystemPath, dependencies: &[&str]) -> Value {
-        json!({
-            "schema": {"version": "preview"},
-            "workspace_root": root.as_str(),
-            "environment": {
-                "root": root.join(".venv"),
-                "python": {"version": "3.13.5"},
-                "packages": {
-                    "parent": {"name": "parent", "editable": false},
-                    "leaf": {"name": "leaf-distribution", "editable": false}
-                }
-            },
-            "script": {"path": path.as_str(), "id": "script+test"},
-            "resolution": {
-                "script+test": {
-                    "kind": "script",
-                    "dependencies": dependencies.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()
-                },
-                "parent": {
-                    "kind": "package", "name": "parent", "dependencies": [{"id": "leaf"}]
-                },
-                "leaf": {"kind": "package", "name": "leaf-distribution", "dependencies": []}
-            },
-            "modules": {
-                "leaf": {"owners": [{"package_id": "leaf"}]}
-            }
-        })
-    }
-
-    fn apply_dependency_metadata(
-        db: &mut TestDb,
-        file: File,
-        metadata: &Value,
-    ) -> anyhow::Result<()> {
-        let metadata = UvMetadata::from_metadata(&serde_json::to_vec(metadata)?, db.system())?;
-        let environment = script_environment(db, file).context("expected a script environment")?;
-        environment.set_uv_metadata(db).to(Some(metadata));
-        Ok(())
     }
 
     #[cfg(feature = "test-uv")]
