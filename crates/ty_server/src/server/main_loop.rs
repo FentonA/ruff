@@ -15,22 +15,45 @@ pub(crate) type MainLoopReceiver = crossbeam::channel::Receiver<Event>;
 
 impl Server {
     pub(super) fn main_loop(&mut self) -> crate::Result<()> {
-        self.initialize(&Client::new(
+        let client = Client::new(
             self.main_loop_sender.clone(),
             self.connection.sender.clone(),
-        ));
+        );
+        self.initialize(&client);
 
         let mut scheduler = Scheduler::new(self.worker_threads);
+        let mut project_diagnostics_revision = None;
+        let mut project_diagnostics_in_flight = false;
 
-        while let Ok(next_event) = self.next_event() {
+        loop {
+            // Coalesce edits while a check is running. Only remember a revision once the worker
+            // pool accepts the task. If the queue is full, retry after the next event.
+            if !self.session.is_shutdown_requested()
+                && !project_diagnostics_in_flight
+                && project_diagnostics_revision != Some(self.session.revision())
+            {
+                match scheduler.dispatch(
+                    api::project_diagnostics_task(),
+                    &mut self.session,
+                    &client,
+                ) {
+                    Ok(()) => {
+                        project_diagnostics_revision = Some(self.session.revision());
+                        project_diagnostics_in_flight = true;
+                    }
+                    Err(TrySendError::Full(())) => {}
+                    Err(TrySendError::Disconnected(())) => {
+                        anyhow::bail!("Worker pool disconnected")
+                    }
+                }
+            }
+
+            let Ok(next_event) = self.next_event() else {
+                break;
+            };
             let Some(next_event) = next_event else {
                 anyhow::bail!("client exited without proper shutdown sequence");
             };
-
-            let client = Client::new(
-                self.main_loop_sender.clone(),
-                self.connection.sender.clone(),
-            );
 
             match next_event {
                 Event::Message(msg) => {
@@ -169,6 +192,18 @@ impl Server {
                         // paths into account.
                         // self.try_register_file_watcher(&client);
                     }
+                    Action::ProjectDiagnosticsFinished(result) => {
+                        project_diagnostics_in_flight = false;
+                        match result {
+                            api::ProjectDiagnosticsResult::Completed(diagnostics) => {
+                                diagnostics.publish(&mut self.session, &client);
+                            }
+                            api::ProjectDiagnosticsResult::Cancelled => {
+                                project_diagnostics_revision = None;
+                            }
+                            api::ProjectDiagnosticsResult::Failed => {}
+                        }
+                    }
                 },
                 Event::PollUvEnvironments { project_root } => {
                     self.session.poll_uv_sync(&client, &project_root);
@@ -296,6 +331,9 @@ pub(crate) enum Action {
     /// Initialize the workspace after the server received
     /// the options from the client.
     InitializeWorkspaces(Vec<(Uri, ClientOptions)>),
+
+    /// The main loop can schedule another project check once it receives this result.
+    ProjectDiagnosticsFinished(api::ProjectDiagnosticsResult),
 }
 
 #[derive(Debug)]

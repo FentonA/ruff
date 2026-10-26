@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::panic::AssertUnwindSafe;
 
 use lsp_types::{Code, PublishDiagnosticsNotification};
 use lsp_types::{
@@ -21,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use ty_project::{Db as _, ProjectDatabase};
 
 use crate::capabilities::ResolvedClientCapabilities;
-use crate::document::{DocumentKey, FileRangeExt, ToRangeExt};
+use crate::document::{DocumentKey, FileRangeExt, LanguageId, ToRangeExt};
+use crate::server::Action;
+use crate::server::schedule::{BackgroundSchedule, Task};
 use crate::session::client::Client;
 use crate::session::{GlobalSettings, OpenDocumentHandle};
 use crate::system::{AnySystemPath, file_to_uri};
@@ -230,7 +233,7 @@ pub(super) fn publish_diagnostics(
     client: &Client,
 ) {
     // `publishDiagnostics` replaces all diagnostics for a URI. Publishing an empty list here
-    // when the user opens `pyproject.toml` would clear the warnings from `publish_settings_diagnostics`.
+    // when the user opens `pyproject.toml` would clear the warnings from `ProjectDiagnostics::publish`.
     if session.global_settings().diagnostic_mode().is_off()
         || document.is_settings_document(session)
     {
@@ -269,7 +272,7 @@ pub(super) fn publish_diagnostics(
             // a configuration file as Python, include its settings warnings here so they
             // survive the push. `to_lsp_diagnostics` also serves pull diagnostics.
             if let Some(settings) = session
-                .pushed_settings_diagnostics
+                .pushed_project_diagnostics
                 .get(document.notebook_or_file_path())
             {
                 diagnostics.extend_from_slice(&settings.diagnostics);
@@ -296,30 +299,106 @@ pub(super) fn publish_diagnostics(
     }
 }
 
-/// Publishes changes to the settings diagnostics for all workspace folders.
-pub(crate) fn publish_settings_diagnostics(session: &mut Session, client: &Client) {
-    let reports = settings_diagnostics(session);
-    let mut previous = std::mem::replace(&mut session.pushed_settings_diagnostics, reports);
+/// Computes project diagnostics that are not delivered by document diagnostics.
+///
+/// An import change can affect diagnostics on a closed `pyproject.toml`. Run the project-wide
+/// scan on a background worker to keep the main loop responsive.
+pub(in crate::server) fn project_diagnostics_task() -> Task {
+    Task::background(BackgroundSchedule::Worker, None, |session| {
+        let revision = session.revision();
+        let encoding = session.position_encoding();
+        let capabilities = session.client_capabilities();
+        let settings = session.global_settings().clone();
+        let projects = AssertUnwindSafe(session.projects().cloned().collect::<Vec<_>>());
 
-    #[expect(
-        clippy::iter_over_hash_type,
-        reason = "diagnostic notifications for distinct document URIs are independent"
-    )]
-    for (path, report) in &session.pushed_settings_diagnostics {
-        if previous.remove(path).as_ref() != Some(report) {
-            client.send_notification::<PublishDiagnosticsNotification>(report.clone());
+        Box::new(move |client| {
+            let result = ruff_db::panic::catch_unwind(|| {
+                // Move the snapshots into this closure so cancellation drops them.
+                let projects = projects;
+                let reports = project_diagnostics(projects.0, &settings, encoding, capabilities);
+                ProjectDiagnostics { revision, reports }
+            });
+            // All snapshots have been dropped, including on cancellation. Otherwise, if the
+            // main-loop queue is full, the worker could block while an edit waits for a snapshot.
+
+            let result = match result {
+                Ok(diagnostics) => ProjectDiagnosticsResult::Completed(diagnostics),
+                Err(error) if error.payload.downcast_ref::<salsa::Cancelled>().is_some() => {
+                    ProjectDiagnosticsResult::Cancelled
+                }
+                Err(error) => {
+                    tracing::error!("Failed to compute project diagnostics: {error}");
+                    ProjectDiagnosticsResult::Failed
+                }
+            };
+            client.queue_action(Action::ProjectDiagnosticsFinished(result));
+        })
+    })
+}
+
+#[derive(Debug)]
+pub(crate) enum ProjectDiagnosticsResult {
+    Completed(ProjectDiagnostics),
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug)]
+pub(crate) struct ProjectDiagnostics {
+    revision: u64,
+    reports: HashMap<AnySystemPath, PublishDiagnosticsParams>,
+}
+
+impl ProjectDiagnostics {
+    pub(crate) fn publish(self, session: &mut Session, client: &Client) {
+        if self.revision != session.revision() {
+            return;
         }
-    }
+        let mut previous = std::mem::replace(&mut session.pushed_project_diagnostics, self.reports);
 
-    for mut report in previous.into_values() {
-        report.diagnostics.clear();
-        client.send_notification::<PublishDiagnosticsNotification>(report);
+        let publish = |report: PublishDiagnosticsParams| {
+            // An editor can open a manifest as Python. A later project report, even an empty
+            // one, would replace the Python diagnostics that the document handler just sent.
+            if !session.client_capabilities().supports_pull_diagnostics()
+                && !session.global_settings().diagnostic_mode().is_off()
+                && session.projects().next().is_some()
+                && let Ok(
+                    document @ OpenDocumentHandle::Text {
+                        language_id: LanguageId::Python,
+                        ..
+                    },
+                ) = session.open_document_handle(&report.uri)
+            {
+                publish_diagnostics(&document, session, client);
+            } else {
+                client.send_notification::<PublishDiagnosticsNotification>(report);
+            }
+        };
+
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "diagnostic notifications for distinct document URIs are independent"
+        )]
+        for (path, report) in &session.pushed_project_diagnostics {
+            if previous.remove(path).as_ref() != Some(report) {
+                publish(report.clone());
+            }
+        }
+
+        for mut report in previous.into_values() {
+            report.diagnostics.clear();
+            publish(report);
+        }
     }
 }
 
-fn settings_diagnostics(session: &Session) -> HashMap<AnySystemPath, PublishDiagnosticsParams> {
-    let capabilities = session.client_capabilities();
-    let mode = session.global_settings().diagnostic_mode();
+fn project_diagnostics(
+    projects: Vec<ProjectDatabase>,
+    settings: &GlobalSettings,
+    encoding: PositionEncoding,
+    capabilities: ResolvedClientCapabilities,
+) -> HashMap<AnySystemPath, PublishDiagnosticsParams> {
+    let mode = settings.diagnostic_mode();
     let mut reports = HashMap::new();
 
     // In open-files mode clients may never request diagnostics for a configuration file.
@@ -329,12 +408,10 @@ fn settings_diagnostics(session: &Session) -> HashMap<AnySystemPath, PublishDiag
 
     // `publishDiagnostics` replaces all diagnostics for a URI, so we need to combine
     // diagnostics from every workspace folder that uses the file before publishing.
-    for db in session.projects() {
-        for diagnostic in db.project().check_settings(db) {
-            if !session
-                .global_settings()
-                .should_show_diagnostic(&diagnostic)
-            {
+    for db in projects {
+        let db = &db;
+        for diagnostic in db.project().manifest_diagnostics(db) {
+            if !settings.should_show_diagnostic(&diagnostic) {
                 continue;
             }
             let Some(span) = diagnostic.primary_span() else {
@@ -361,8 +438,7 @@ fn settings_diagnostics(session: &Session) -> HashMap<AnySystemPath, PublishDiag
                     diagnostics: Vec::new(),
                     version: None,
                 });
-            let (_, diagnostic) =
-                to_lsp_diagnostic(db, &diagnostic, session.position_encoding(), capabilities);
+            let (_, diagnostic) = to_lsp_diagnostic(db, &diagnostic, encoding, capabilities);
             if !report.diagnostics.contains(&diagnostic) {
                 report.diagnostics.push(diagnostic);
             }

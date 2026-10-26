@@ -915,7 +915,7 @@ impl Project {
     }
 
     /// Check if the project's settings have any issues
-    pub fn check_settings(&self, db: &dyn Db) -> Vec<Diagnostic> {
+    fn check_settings(self, db: &dyn Db) -> Vec<Diagnostic> {
         let metadata = self.metadata(db);
         let uv_diagnostic = metadata.uv_diagnostic(db).or_else(|| {
             let workspace = metadata.uv_workspace_metadata()?;

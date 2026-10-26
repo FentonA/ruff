@@ -8,7 +8,7 @@ use lsp_types::{
     TextDocumentContentChangePartial, TextDocumentContentChangeWholeDocument, TextDocumentItem,
     Uri, WorkspaceDocumentDiagnosticReport,
 };
-use ruff_db::system::{SystemPath, SystemVirtualPath};
+use ruff_db::system::{SystemPath, SystemPathBuf, SystemVirtualPath};
 use serde_json::{Map, json};
 use ty_server::{ClientOptions, DiagnosticMode, WorkspaceOptions};
 
@@ -35,6 +35,28 @@ def foo() -> str:
     let diagnostics = server.await_notification::<PublishDiagnosticsNotification>();
 
     insta::assert_debug_snapshot!(diagnostics);
+
+    Ok(())
+}
+
+#[test]
+fn deferred_opens_complete_with_one_worker() -> Result<()> {
+    let mut builder = TestServerBuilder::new()?.with_workspace(SystemPath::new("src"), None)?;
+    let paths = (0..80)
+        .map(|index| SystemPathBuf::from(format!("src/file_{index}.py")))
+        .collect::<Vec<_>>();
+    for path in &paths {
+        builder = builder.with_file(path, "value = 1\n")?;
+    }
+    let mut server = builder.build();
+
+    // Editors can open many documents before workspace settings arrive. With a single worker,
+    // processing those deferred notifications must still leave later requests able to run.
+    for path in &paths {
+        server.open_text_document(path, "value = 1\n", 1);
+    }
+    let mut server = server.wait_until_workspaces_are_initialized();
+    server.document_diagnostic_request(&paths[0], None);
 
     Ok(())
 }
@@ -242,6 +264,22 @@ fn manifest_opened_as_python_also_shows_python_diagnostics() -> Result<()> {
     let opened = server.await_notification::<PublishDiagnosticsNotification>();
     assert!(opened.diagnostics.len() > initial.diagnostics.len());
     assert!(opened.diagnostics.contains(&initial.diagnostics[0]));
+
+    // The background refresh must preserve the Python diagnostics when the settings warning
+    // disappears and when it comes back.
+    server.change_text_document(manifest, replace("[tool.ty.rules]\n"), 2);
+    let _document = server.await_notification::<PublishDiagnosticsNotification>();
+    let cleared = server.await_notification::<PublishDiagnosticsNotification>();
+    assert_eq!(cleared.version, Some(2));
+    assert!(!cleared.diagnostics.is_empty());
+    assert!(!cleared.diagnostics.contains(&initial.diagnostics[0]));
+
+    server.change_text_document(manifest, replace(source), 3);
+    let _document = server.await_notification::<PublishDiagnosticsNotification>();
+    let restored = server.await_notification::<PublishDiagnosticsNotification>();
+    assert_eq!(restored.version, Some(3));
+    assert_eq!(restored.diagnostics, opened.diagnostics);
+
     server.close_text_document(manifest);
     assert_eq!(
         server.await_notification::<PublishDiagnosticsNotification>(),
@@ -1301,6 +1339,68 @@ package = "invalid"
         server.assert_work_done_progress("Refreshing example metadata")?;
 
         assert!(server.collect_publish_diagnostic_notifications(1)[&event.uri].is_empty());
+        Ok(())
+    }
+
+    #[cfg(feature = "test-uv")]
+    #[test]
+    fn unused_dependency_updates_closed_manifest_after_python_edits() -> Result<()> {
+        let main = SystemPath::new("src/main.py");
+        let manifest = SystemPath::new("src/pyproject.toml");
+        let builder = TestServerBuilder::new()?
+            .with_workspace(SystemPath::new("src"), None)?
+            .with_file(
+                manifest,
+                r#"
+[project]
+name = "example"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["attrs==25.4.0"]
+
+[tool.ty]
+project-manager.project = "uv"
+
+[tool.ty.rules]
+unused-dependency = "warn"
+"#,
+            )?
+            .with_file(main, "pass\n")?
+            .with_real_uv()?;
+
+        let output = Command::new("uv")
+            .env_clear()
+            .envs(uv_test_env_vars())
+            .current_dir(builder.file_path("src"))
+            .args(["sync"])
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "uv sync failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let mut server = builder.build().wait_until_workspaces_are_initialized();
+        let diagnostic = server.await_notification::<PublishDiagnosticsNotification>();
+        assert_eq!(diagnostic.uri, server.file_uri(manifest));
+        assert_eq!(diagnostic.diagnostics.len(), 1);
+        assert_eq!(
+            diagnostic.diagnostics[0].code,
+            Some(Code::String("unused-dependency".into()))
+        );
+
+        // The manifest stays closed, but an unsaved import in the Python file still clears its
+        // dependency diagnostic.
+        server.open_text_document(main, "import attrs\n", 1);
+        let cleared = server.await_notification::<PublishDiagnosticsNotification>();
+        assert_eq!(cleared.uri, server.file_uri(manifest));
+        assert!(cleared.diagnostics.is_empty());
+
+        server.change_text_document(main, super::replace("pass\n"), 2);
+        let restored = server.await_notification::<PublishDiagnosticsNotification>();
+        assert_eq!(restored.uri, diagnostic.uri);
+        assert_eq!(restored.diagnostics, diagnostic.diagnostics);
+
         Ok(())
     }
 

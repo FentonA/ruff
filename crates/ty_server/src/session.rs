@@ -21,6 +21,7 @@ use ruff_db::Db;
 use ruff_db::files::{File, system_path_to_file, vendored_path_to_file};
 use ruff_db::system::{System, SystemPath, SystemPathBuf, SystemVirtualPath};
 use ruff_python_ast::PySourceType;
+use salsa::Database as _;
 use ty_combine::Combine;
 use ty_project::metadata::Options;
 use ty_project::watch::{ChangeEvent, DeletedKind};
@@ -40,7 +41,7 @@ use crate::db::Db as _;
 use crate::document::{DocumentKey, DocumentVersion, LanguageId, NotebookDocument};
 use crate::server::{
     Action, LazyWorkDoneProgress, ScriptProgress, publish_all_document_diagnostics,
-    publish_diagnostics_if_needed, publish_settings_diagnostics,
+    publish_diagnostics_if_needed,
 };
 use crate::session::client::Client;
 use crate::session::file_watcher::LspFileWatcher;
@@ -89,8 +90,8 @@ pub(crate) struct Session {
     /// of the workspace).
     projects: BTreeMap<SystemPathBuf, ProjectDatabase>,
 
-    /// The last settings diagnostics pushed for each file, including closed files.
-    pub(crate) pushed_settings_diagnostics:
+    /// The last project diagnostics pushed for each file, including closed files.
+    pub(crate) pushed_project_diagnostics:
         HashMap<AnySystemPath, lsp_types::PublishDiagnosticsParams>,
 
     /// Initialization options that were provided by the client during server initialization.
@@ -170,7 +171,7 @@ impl Session {
             script_progress: ScriptProgress::default(),
             global_settings: Arc::new(GlobalSettings::default()),
             projects: BTreeMap::new(),
-            pushed_settings_diagnostics: HashMap::new(),
+            pushed_project_diagnostics: HashMap::new(),
             resolved_client_capabilities,
             request_queue: RequestQueue::new(),
             shutdown_requested: false,
@@ -293,10 +294,6 @@ impl Session {
             return;
         }
 
-        if changes.project.is_some() {
-            publish_settings_diagnostics(self, client);
-        }
-
         self.bump_revision();
 
         self.resume_suspended_workspace_diagnostic_request(client);
@@ -375,6 +372,10 @@ impl Session {
             );
             progress.for_script(client, capabilities, display_path)
         });
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Bumps the revision.
@@ -643,7 +644,6 @@ impl Session {
             }
         }
 
-        publish_settings_diagnostics(self, client);
         self.register_capabilities(client);
 
         // New workspace settings can affect diagnostics in existing workspaces. Re-registering
@@ -657,6 +657,7 @@ impl Session {
             client.send_request::<lsp_types::DiagnosticRefreshRequest>(self, (), |_, ()| {});
         }
         self.workspace_configuration_initialized = true;
+        self.bump_revision();
     }
 
     /// Initializes a single workspace folder with the given URI
@@ -974,8 +975,11 @@ impl Session {
         //
         // See: https://github.com/astral-sh/ruff/pull/22953#discussion_r2745255350
 
-        self.projects.remove(&workspace_path);
-        publish_settings_diagnostics(self, client);
+        // A background check can still hold this database and its reference to the document
+        // index. After removal, `index_mut` can only cancel checks in the remaining projects.
+        if let Some(mut db) = self.projects.remove(&workspace_path) {
+            db.trigger_cancellation();
+        }
 
         // Collect all of the documents to clear upfront to
         // work around borrowck.
@@ -1016,7 +1020,7 @@ impl Session {
         }
 
         let diagnostics = self
-            .pushed_settings_diagnostics
+            .pushed_project_diagnostics
             .get(document.notebook_or_file_path())
             .map(|report| report.diagnostics.clone())
             .unwrap_or_default();
@@ -2065,7 +2069,7 @@ impl OpenDocumentHandle {
                 ..
             }
         ) && (session
-            .pushed_settings_diagnostics
+            .pushed_project_diagnostics
             .contains_key(self.notebook_or_file_path())
             || self.is_settings_file(session))
     }
@@ -2105,9 +2109,6 @@ impl OpenDocumentHandle {
             let roots: Vec<_> = session.projects.keys().cloned().collect();
             for root in roots {
                 session.apply_changes(client, &AnySystemPath::System(root), &changes);
-            }
-            if is_settings_file {
-                publish_settings_diagnostics(session, client);
             }
         }
     }
