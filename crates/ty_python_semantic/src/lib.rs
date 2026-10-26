@@ -7,7 +7,7 @@ use crate::suppression::{
     BLANKET_IGNORE_COMMENT, INVALID_IGNORE_COMMENT, RENAMED_RULE_IN_IGNORE_COMMENT,
     UNKNOWN_RULE_IN_IGNORE_COMMENT, UNUSED_TYPE_IGNORE_COMMENT,
 };
-use crate::types::check_types;
+use crate::types::check_types_with_diagnostics;
 pub use db::Db;
 pub(crate) use diagnostic::add_inferred_python_version_hint_to_diagnostic;
 pub use diagnostic::inferred_python_version_source_annotation;
@@ -238,12 +238,17 @@ pub(crate) fn stylist(db: &dyn Db, file: PythonFile<'_>) -> Stylist<'static> {
 }
 
 pub fn check_file_unwrap(db: &dyn Db, file: ProgramFile<'_>) -> Vec<Diagnostic> {
-    check_file(db, file)
+    check_file(db, file, Vec::new())
         .map(<[ruff_db::diagnostic::Diagnostic]>::into_vec)
         .unwrap_or_else(|error| vec![error])
 }
 
-pub fn check_file(db: &dyn Db, file: ProgramFile<'_>) -> Result<Box<[Diagnostic]>, Diagnostic> {
+/// Check a file, applying its suppressions to both type errors and any lints from the project.
+pub fn check_file(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    additional_lints: Vec<Diagnostic>,
+) -> Result<Box<[Diagnostic]>, Diagnostic> {
     let source_file = file.file(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
@@ -279,7 +284,7 @@ pub fn check_file(db: &dyn Db, file: ProgramFile<'_>) -> Result<Box<[Diagnostic]
         error
     }));
 
-    diagnostics.extend(check_types(db, file));
+    diagnostics.extend(check_types_with_diagnostics(db, file, additional_lints));
 
     let resolver: &dyn ruff_db::Db = db;
     diagnostics.sort_unstable_by(|a, b| {
