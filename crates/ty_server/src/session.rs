@@ -2093,23 +2093,32 @@ impl OpenDocumentHandle {
         change: ChangeEvent,
     ) {
         let path = self.notebook_or_file_path();
-        let is_settings_file = self.is_settings_file(session);
-        let is_external = matches!(path, AnySystemPath::System(system_path)
-            if !matches!(change, ChangeEvent::Opened(_)) && session.workspaces().for_path(system_path).is_none());
-        let changes = [change];
-
-        if !is_settings_file && !is_external {
-            // A containing workspace determines the project for a system file, while virtual
-            // documents select a single, arbitrary project. Neither selection depends on import
-            // search paths, so update only the selected database.
-            session.apply_changes(client, path, &changes);
-        } else {
-            // A configuration file may belong to several projects. External files can also
-            // switch projects when import search paths change.
-            let roots: Vec<_> = session.projects.keys().cloned().collect();
-            for root in roots {
-                session.apply_changes(client, &AnySystemPath::System(root), &changes);
-            }
+        let Some(file) = path.as_system().filter(|_| session.projects.len() > 1) else {
+            session.apply_changes(client, path, &[change]);
+            return;
+        };
+        // Only the selected project marks the document open. Other projects that can read the
+        // file must also see the editor contents, even when their workspace folders are siblings.
+        // For an external file, changes to import search paths can change the selected project.
+        let shared =
+            self.is_settings_file(session) || session.workspaces().for_path(file).is_none();
+        let roots: Vec<_> = session
+            .projects
+            .iter()
+            .filter(|&(root, db)| {
+                shared
+                    || file.starts_with(root)
+                    || db.files().try_system(db, file).is_some()
+                    || db.project().is_file_included(db, file).is_included()
+            })
+            .map(|(root, _)| root.clone())
+            .collect();
+        for root in roots {
+            session.apply_changes(
+                client,
+                &AnySystemPath::System(root),
+                std::slice::from_ref(&change),
+            );
         }
     }
 
