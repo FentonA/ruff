@@ -26,15 +26,11 @@ import SecondarySideBar from "./SecondarySideBar";
 import SettingsEditor from "./SettingsEditor";
 import SourceEditor from "./SourceEditor";
 import Diagnostics from "./Diagnostics";
+import type { Playground } from "./api";
 import { editor } from "monaco-editor";
 import IStandaloneCodeEditor = editor.IStandaloneCodeEditor;
 
 type Tab = "Source" | "Settings";
-
-export interface Source {
-  pythonSource: string;
-  settingsSource: string;
-}
 
 interface CheckResult {
   diagnostics: Diagnostic[];
@@ -43,19 +39,12 @@ interface CheckResult {
 }
 
 type Props = {
-  source: Source;
+  source: Playground;
   theme: Theme;
-
-  onSourceChanged(source: string): void;
-  onSettingsChanged(settings: string): void;
+  onChange(source: Playground): void;
 };
 
-export default function Editor({
-  source,
-  theme,
-  onSourceChanged,
-  onSettingsChanged,
-}: Props) {
+export default function Editor({ source, theme, onChange }: Props) {
   const editorRef = useRef<IStandaloneCodeEditor | null>(null);
   const [tab, setTab] = useState<Tab>("Source");
   const [secondaryTool, setSecondaryTool] = useState<SecondaryTool | null>(
@@ -170,14 +159,28 @@ export default function Editor({
     [source.pythonSource],
   );
 
-  const deferredSource = useDeferredValue(source);
+  const { pythonSource, settingsSource, settingsFormat } =
+    useDeferredValue(source);
+  const workspace = useMemo(() => {
+    try {
+      return settingsFormat === "toml"
+        ? Workspace.fromToml(settingsSource, PositionEncoding.Utf16)
+        : new Workspace(JSON.parse(settingsSource), PositionEncoding.Utf16);
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }, [settingsSource, settingsFormat]);
 
   const checkResult: CheckResult = useMemo(() => {
-    const { pythonSource, settingsSource } = deferredSource;
+    if (workspace instanceof Error) {
+      return {
+        diagnostics: [],
+        error: workspace.message,
+        secondary: null,
+      };
+    }
 
     try {
-      const config = JSON.parse(settingsSource);
-      const workspace = new Workspace(config, PositionEncoding.Utf16);
       const diagnostics = workspace.check(pythonSource);
 
       let secondary: SecondaryPanelResult = null;
@@ -238,7 +241,7 @@ export default function Editor({
         secondary: null,
       };
     }
-  }, [deferredSource, secondaryTool]);
+  }, [workspace, pythonSource, secondaryTool]);
 
   const { defaultLayout, onLayoutChange } = useDefaultLayout({
     groupId: "main",
@@ -264,25 +267,35 @@ export default function Editor({
                 source={source.pythonSource}
                 theme={theme}
                 diagnostics={checkResult.diagnostics}
-                onChange={onSourceChanged}
+                onChange={(pythonSource) =>
+                  onChange({ ...source, pythonSource })
+                }
                 onMount={handleSourceEditorMount}
               />
               <SettingsEditor
+                key={source.settingsFormat}
                 visible={tab === "Settings"}
                 source={source.settingsSource}
+                format={source.settingsFormat}
                 theme={theme}
-                onChange={onSettingsChanged}
+                onChange={(settingsSource) =>
+                  onChange({ ...source, settingsSource })
+                }
               />
             </Panel>
             {tab === "Source" && (
               <>
                 <VerticalResizeHandle />
                 <Panel id="diagnostics" minSize={150} className="my-2">
-                  <Diagnostics
-                    diagnostics={checkResult.diagnostics}
-                    onGoTo={handleGoTo}
-                    theme={theme}
-                  />
+                  {checkResult.error ? (
+                    <ErrorMessage>{checkResult.error}</ErrorMessage>
+                  ) : (
+                    <Diagnostics
+                      diagnostics={checkResult.diagnostics}
+                      onGoTo={handleGoTo}
+                      theme={theme}
+                    />
+                  )}
                 </Panel>
               </>
             )}
@@ -307,19 +320,6 @@ export default function Editor({
           onSelected={handleSecondaryToolSelected}
         />
       </PanelGroup>
-
-      {checkResult.error && tab === "Source" ? (
-        <div
-          style={{
-            position: "fixed",
-            left: "10%",
-            right: "10%",
-            bottom: "10%",
-          }}
-        >
-          <ErrorMessage>{checkResult.error}</ErrorMessage>
-        </div>
-      ) : null}
     </>
   );
 }

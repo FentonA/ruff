@@ -2,16 +2,22 @@ const API_URL = import.meta.env.PROD
   ? "https://api.astral-1ad.workers.dev"
   : "http://localhost:8787";
 
+export type SettingsFormat = "toml" | "json";
+
 export type Playground = {
   pythonSource: string;
   settingsSource: string;
+  settingsFormat: SettingsFormat;
 };
 
 /**
  * Fetch a playground by ID.
  */
-export async function fetchPlayground(id: string): Promise<Playground | null> {
+export async function fetchPlayground(
+  id: string,
+): Promise<Record<string, unknown> | null> {
   const response = await fetch(`${API_URL}/${encodeURIComponent(id)}`);
+  if (response.status === 404) return null;
   if (!response.ok) {
     throw new Error(`Failed to fetch playground ${id}: ${response.status}`);
   }
