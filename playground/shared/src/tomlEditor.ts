@@ -1,5 +1,12 @@
 import { type Remote, wrap } from "comlink";
-import { editor, MarkerSeverity, Range } from "monaco-editor";
+import {
+  type CancellationToken,
+  editor,
+  languages,
+  MarkerSeverity,
+  Range,
+  Uri,
+} from "monaco-editor";
 import type { Span } from "toml_wasm";
 import type { JSONSchema } from "vscode-json-languageservice";
 import type { TomlWorker } from "./toml.worker";
@@ -10,8 +17,40 @@ import Worker from "./toml.worker?worker";
 let worker: Promise<Remote<TomlWorker>> | undefined;
 let schema: JSONSchema;
 
-export function configureToml(settingsSchema: JSONSchema) {
+export function configureToml(file: string, settingsSchema: JSONSchema) {
   schema = settingsSchema;
+  const selector = {
+    language: "toml",
+    scheme: "file",
+    pattern: Uri.file(file).fsPath,
+  };
+
+  languages.registerCompletionItemProvider(selector, {
+    triggerCharacters: ["[", ".", "=", '"', "'", " "],
+    async provideCompletionItems(model, position, _context, token) {
+      const result = await request(model, token, (service) =>
+        service.complete(model.getValue(), model.getOffsetAt(position)),
+      );
+      if (!result) return;
+
+      const range = toRange(model, result.range);
+      const kind = result.isValue
+        ? languages.CompletionItemKind.Value
+        : languages.CompletionItemKind.Property;
+      return {
+        suggestions: result.items.map(({ deprecated, ...item }) => ({
+          ...item,
+          tags: deprecated
+            ? [languages.CompletionItemTag.Deprecated]
+            : undefined,
+          sortText: deprecated ? `~${item.label}` : item.label,
+          filterText: item.insertText,
+          range,
+          kind,
+        })),
+      };
+    },
+  });
 }
 
 async function getWorker() {
@@ -41,6 +80,23 @@ function toRange(model: editor.ITextModel, { start, end }: Span) {
     model.getPositionAt(start),
     model.getPositionAt(end),
   );
+}
+
+async function request<T>(
+  model: editor.ITextModel,
+  token: CancellationToken,
+  query: (worker: Remote<TomlWorker>) => Promise<T>,
+) {
+  const version = model.getVersionId();
+  const cancelled = () =>
+    token.isCancellationRequested ||
+    model.isDisposed() ||
+    model.getVersionId() !== version;
+  // Validation reports startup errors. Retry on the next request.
+  const service = await getWorker().catch(() => null);
+  if (!service || cancelled()) return;
+  const response = await query(service);
+  if (!cancelled()) return response;
 }
 
 export function watchToml(

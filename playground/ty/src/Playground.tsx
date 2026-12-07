@@ -631,6 +631,7 @@ async function startPlayground(): Promise<InitializedPlayground> {
   setupMonaco(monaco, {
     uri: "https://raw.githubusercontent.com/astral-sh/ruff/main/ty.schema.json",
     fileMatch: ["ty.json"],
+    tomlFile: "ty.toml",
     schema: tySchema,
   });
 

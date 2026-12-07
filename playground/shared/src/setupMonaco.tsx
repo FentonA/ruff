@@ -39,8 +39,12 @@ export const CRATER = "#f0dfdf";
 
 export function setupMonaco(
   monaco: Monaco,
-  settingsSchema: {
+  {
+    tomlFile,
+    ...settingsSchema
+  }: {
     fileMatch: [string];
+    tomlFile?: string;
     uri: string;
     schema: object;
   },
@@ -52,7 +56,7 @@ export function setupMonaco(
   defineTomlLanguage(monaco);
   defineCommentsLanguage(monaco);
 
-  configureToml(settingsSchema.schema);
+  if (tomlFile) configureToml(tomlFile, settingsSchema.schema);
   monaco.json.jsonDefaults.setDiagnosticsOptions({
     schemas: [settingsSchema],
   });
@@ -852,6 +856,21 @@ function defineTomlLanguage(monaco: Monaco) {
     id: "toml",
     extensions: [".toml"],
     aliases: ["TOML", "toml"],
+  });
+
+  monaco.languages.setLanguageConfiguration("toml", {
+    brackets: [
+      ["[", "]"],
+      ["{", "}"],
+    ],
+    autoClosingPairs: [
+      { open: "[", close: "]", notIn: ["string", "comment"] },
+      { open: "{", close: "}", notIn: ["string", "comment"] },
+      { open: '"', close: '"', notIn: ["string", "comment"] },
+      { open: "'", close: "'", notIn: ["string", "comment"] },
+    ],
+    // Typing a quoted value over a diagnostic selection should replace it.
+    surroundingPairs: [],
   });
 
   monaco.languages.setMonarchTokensProvider("toml", {
