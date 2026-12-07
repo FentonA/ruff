@@ -34,6 +34,12 @@ additional inspiration from the [Biome Playground](https://biomejs.dev/playgroun
 
 ### Editing TOML settings
 
+In Ruff, open **Settings** to edit `ruff.toml`. Under `[lint]`, hover over `ignore` to
+see which selectors it accepts. Add `"F401"` to the array to clear the unused import
+diagnostic in **Source**. The starter leaves `select` unset so Ruff uses the default
+rules for the current preview mode. To use settings from `pyproject.toml`, paste the
+Ruff settings into `ruff.toml` and change table names such as `[tool.ruff.lint]` to `[lint]`.
+
 In ty, open `ty.toml` and hover over `python-version` to see how ty chooses its target
 version. Clear the value after `python-version =` and press Ctrl+Space to see the
 supported versions.
@@ -42,11 +48,12 @@ Saved playgrounds and shared links keep their original settings, including JSON.
 ZIP downloads and Markdown preserve the file format. **Reset** replaces the workspace
 with the current starter files. In ty, you can also add `ty.toml` using **Add file**.
 
-A [worker](shared/src/toml.ts) validates the configuration against [ty’s generated
-schema](../ty.schema.json). [`toml_wasm`](../crates/toml_wasm)
+Both playgrounds use the [same worker](shared/src/toml.ts) with their generated schema
+([Ruff](../ruff.schema.json), [ty](../ty.schema.json)). [`toml_wasm`](../crates/toml_wasm)
 retains unfinished keys for completions and maps schema diagnostics back to TOML ranges.
-The type checker reads the original TOML. Monaco loads its JSON worker when a workspace
-contains a JSON model.
+Ruff reads the settings directly with `Workspace.fromToml` and reuses the workspace
+across Python edits. ty reads the original file from its workspace. Monaco loads its
+JSON worker when a workspace contains a JSON model.
 
 Run `npm run check` from `playground/` to build the WASM packages and run the checks.
 After a build, `npm test --workspace shared` runs just the TOML editor tests.

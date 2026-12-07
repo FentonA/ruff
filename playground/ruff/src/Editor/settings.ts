@@ -1,25 +1,6 @@
 import lzstring from "lz-string";
 import { fetchPlayground, savePlayground, type Playground } from "./api";
 
-export type Settings = { [K: string]: any };
-
-/**
- * Stringify a settings object to JSON.
- */
-export function stringify(settings: Settings): string {
-  return JSON.stringify(
-    settings,
-    (k, v) => {
-      if (v instanceof Map) {
-        return Object.fromEntries(v.entries());
-      } else {
-        return v;
-      }
-    },
-    2,
-  );
-}
-
 /** Save the configuration and return a shareable URL. */
 async function shareUrl(playground: Playground): Promise<string> {
   const id = await savePlayground(playground);

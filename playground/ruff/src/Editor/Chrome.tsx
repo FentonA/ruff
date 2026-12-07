@@ -3,8 +3,8 @@ import { loader } from "@monaco-editor/react";
 import { useRef, useState } from "react";
 import { default as initRuff, LogLevel, Workspace } from "ruff_wasm";
 import { Header, useTheme, setupMonaco, downloadZip } from "shared";
-import { DEFAULT_PYTHON_SOURCE } from "../constants";
-import ruffSchema from "../../../../ruff.schema.json";
+import { DEFAULT_PYTHON_SOURCE, RUFF_SCHEMA } from "../constants";
+import defaultSettings from "../defaultSettings.toml?raw";
 import type { Playground } from "./api";
 import Editor from "./Editor";
 import {
@@ -13,16 +13,13 @@ import {
   persist,
   persistLocal,
   restore,
-  stringify,
 } from "./settings";
 
-function defaultPlayground(): Playground {
-  return {
-    pythonSource: DEFAULT_PYTHON_SOURCE,
-    settingsSource: stringify(Workspace.defaultSettings()),
-    settingsFormat: "json",
-  };
-}
+const DEFAULT_PLAYGROUND: Playground = {
+  pythonSource: DEFAULT_PYTHON_SOURCE,
+  settingsSource: defaultSettings,
+  settingsFormat: "toml",
+};
 
 // Apply Reset as a single undoable edit to each open model.
 function resetModel(path: string, text: string) {
@@ -59,10 +56,9 @@ export default function Chrome() {
   }
 
   function handleReset() {
-    const defaults = defaultPlayground();
-    resetModel("main.py", defaults.pythonSource);
-    resetModel("ruff.json", defaults.settingsSource);
-    handleChange(defaults);
+    resetModel("main.py", DEFAULT_PLAYGROUND.pythonSource);
+    resetModel("ruff.toml", DEFAULT_PLAYGROUND.settingsSource);
+    handleChange(DEFAULT_PLAYGROUND);
   }
 
   async function handleDownload() {
@@ -114,8 +110,9 @@ async function startPlayground(): Promise<Playground> {
   setupMonaco(monaco, {
     uri: "https://raw.githubusercontent.com/astral-sh/ruff/main/ruff.schema.json",
     fileMatch: ["ruff.json"],
-    schema: ruffSchema,
+    tomlFile: "ruff.toml",
+    schema: RUFF_SCHEMA,
   });
 
-  return (await restore()) ?? defaultPlayground();
+  return (await restore()) ?? DEFAULT_PLAYGROUND;
 }
