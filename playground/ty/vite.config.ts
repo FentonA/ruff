@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { parse } from "smol-toml";
 import { defineConfig } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -13,8 +15,15 @@ const PYODIDE_EXCLUDE = [
   "!**/node_modules",
 ];
 
+// Without a configuration file, ty needs these options before the first check.
+const defaultSettings = readFileSync(
+  new URL("./src/defaultSettings.toml", import.meta.url),
+  "utf8",
+);
+
 // https://vitejs.dev/config/
 export default defineConfig({
+  define: { TY_DEFAULT_OPTIONS: parse(defaultSettings) },
   plugins: [react(), tailwindcss(), viteStaticCopyPyodide()],
   optimizeDeps: { exclude: ["pyodide", "ty_wasm", "toml_wasm"] },
 });

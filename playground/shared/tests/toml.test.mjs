@@ -22,6 +22,12 @@ async function accept(sample, label) {
   return text.slice(0, start) + item.insertText + text.slice(end);
 }
 
+function parseSettings(text) {
+  const { json, errors } = parse(text);
+  assert.deepEqual(errors, []);
+  return JSON.parse(json);
+}
+
 async function markedText(text) {
   return (await validate(text)).map(({ range }) =>
     text.slice(range.start, range.end),
@@ -135,6 +141,7 @@ test("completion and validation support TOML 1.1 multiline inline tables", async
   const fixed = await accept(key + ' = "3.1|",\n}', '"3.14"');
   assert.equal(fixed, prefix + 'python-version = "3.14",\n}');
   assert.deepEqual(await validate(fixed), []);
+  assert.equal(parseSettings(fixed).environment["python-version"], "3.14");
 });
 
 test("unfinished keys don't hide later settings from completion", async () => {
@@ -232,4 +239,12 @@ test("TOML values with no JSON equivalent don't pass as optional settings", asyn
   assert.deepEqual(await markedText("[environment]\npython = 2025-12-31"), [
     "2025-12-31",
   ]);
+});
+
+test("the ty starter is valid against the generated schema", async () => {
+  const text = readFileSync(
+    new URL("../../ty/src/defaultSettings.toml", import.meta.url),
+    "utf8",
+  );
+  assert.deepEqual(await validate(text), []);
 });
