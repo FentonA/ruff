@@ -4429,6 +4429,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
+ "toml_parser",
  "wasm-bindgen",
 ]
 

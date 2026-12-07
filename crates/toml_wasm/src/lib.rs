@@ -10,6 +10,8 @@ use serde::Serialize;
 use toml::de::{DeTable, DeValue};
 use wasm_bindgen::prelude::*;
 
+mod completion;
+
 // wasm-bindgen only sees a JsValue. `unchecked_return_type` names the type in
 // the generated TypeScript declarations without checking the serialized shape.
 #[wasm_bindgen(typescript_custom_section)]
@@ -29,7 +31,22 @@ export interface ParsedToml {
     spans: [number, Span][];
     errors: TomlDiagnostic[];
 }
+
+export interface CompletionContext {
+    jsonPrefix: string;
+    existing: string[];
+    kind: "key" | "value" | "table" | "arrayTable";
+    range: Span;
+    suffix: string;
+}
 "#;
+
+/// Return the JSON context up to the cursor and the TOML token to replace.
+#[wasm_bindgen(js_name = completionContext, unchecked_return_type = "CompletionContext | undefined")]
+pub fn completion_context(text: &str, offset: usize) -> Result<JsValue, JsError> {
+    let context = completion::context(text, offset);
+    Ok(serde_wasm_bindgen::to_value(&context)?)
+}
 
 /// Project the recoverable TOML tree onto JSON, preserving UTF-16 source spans.
 #[wasm_bindgen(unchecked_return_type = "ParsedToml")]
