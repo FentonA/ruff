@@ -2971,26 +2971,28 @@ impl<'db> Type<'db> {
         self.is_dynamic() && !self.is_divergent()
     }
 
-    /// Returns `true` if this type is an awaitable that should be awaited before being discarded.
+    /// Returns whether discarding a value of this type should trigger `unused-coroutine`.
     ///
-    /// Currently checks for instances of `types.CoroutineType` (returned by `async def` calls).
-    /// Unions are considered awaitable only if every element is awaitable.
-    /// Intersections are considered awaitable if any positive element is awaitable.
-    fn is_awaitable(self, db: &'db dyn Db) -> bool {
-        match self {
+    /// Only the standard `types.CoroutineType` and `typing.Coroutine` types count.
+    /// Checking structural conformance for every expression statement would be expensive.
+    fn is_coroutine(self, db: &'db dyn Db) -> bool {
+        match self.resolve_type_alias(db) {
             Type::NominalInstance(instance) => {
-                matches!(instance.known_class(db), Some(KnownClass::CoroutineType))
+                instance.has_known_class(db, KnownClass::CoroutineType)
             }
+            Type::ProtocolInstance(protocol) => protocol
+                .class_origin(db)
+                .is_some_and(|class| class.is_known(db, KnownClass::Coroutine)),
             Type::Union(union) => {
                 let elements = union.elements(db);
                 // Guard against empty unions (`Never`), since `all()` on an empty
                 // iterator returns `true`.
-                !elements.is_empty() && elements.iter().all(|ty| ty.is_awaitable(db))
+                !elements.is_empty() && elements.iter().all(|ty| ty.is_coroutine(db))
             }
             Type::Intersection(intersection) => intersection
                 .positive(db)
                 .iter()
-                .any(|ty| ty.is_awaitable(db)),
+                .any(|ty| ty.is_coroutine(db)),
             _ => false,
         }
     }

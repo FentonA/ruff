@@ -130,6 +130,7 @@ impl InstanceDictionary {
             | KnownClass::ABCMeta
             | KnownClass::SupportsKeysAndGetItem
             | KnownClass::Awaitable
+            | KnownClass::Coroutine
             | KnownClass::Generator
             | KnownClass::AsyncGenerator
             | KnownClass::Deprecated
