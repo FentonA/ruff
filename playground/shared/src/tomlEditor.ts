@@ -25,6 +25,19 @@ export function configureToml(file: string, settingsSchema: JSONSchema) {
     pattern: Uri.file(file).fsPath,
   };
 
+  languages.registerHoverProvider(selector, {
+    async provideHover(model, position, token) {
+      const result = await request(model, token, (service) =>
+        service.hover(model.getValue(), model.getOffsetAt(position)),
+      );
+      if (!result) return;
+      return {
+        range: toRange(model, result.range),
+        contents: [{ value: result.documentation }],
+      };
+    },
+  });
+
   languages.registerCompletionItemProvider(selector, {
     triggerCharacters: ["[", ".", "=", '"', "'", " "],
     async provideCompletionItems(model, position, _context, token) {
