@@ -14,8 +14,8 @@ use crate::goto::{Definitions, GotoTarget};
 use crate::{Db, ReferenceKind, ReferenceSearchScope, ReferenceTarget};
 use itertools::Either;
 use rayon::prelude::*;
-use ruff_db::files::File;
-use ruff_db::parsed::parsed_module;
+use ruff_db::files::{File, FileRange};
+use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_python_ast::find_node::CoveringNode;
 use ruff_python_ast::{
     self as ast, AnyNodeRef,
@@ -202,6 +202,33 @@ fn references_for_search(
             files.filter(|other| *other != source_file).collect()
         };
 
+        if matches!(scope, ReferenceSearchScope::OpenFiles(_)) && mode.includes_declaration() {
+            // Resolved declarations outside the search scope can be reported directly.
+            // The regular search handles declarations in the files it visits.
+            let declarations: FxHashSet<_> = search
+                .target_definitions
+                .iter()
+                .filter_map(|resolved| {
+                    let file = match resolved {
+                        ResolvedDefinition::Definition(definition) => definition.file(db),
+                        ResolvedDefinition::FileWithRange(range) => range.file(),
+                        ResolvedDefinition::Module(_) => return None,
+                    };
+                    if file == source_file || files.contains(&file) {
+                        return None;
+                    }
+                    resolved_declaration_range(db, resolved)
+                })
+                .collect();
+            references.extend(declarations.into_iter().map(|declaration| {
+                ReferenceTarget::new(
+                    declaration.file(),
+                    declaration.range(),
+                    ReferenceKind::Other,
+                )
+            }));
+        }
+
         let minimum_job_len = minimum_parallel_job_len(files.len(), MAX_MIN_FILES_PER_PARALLEL_JOB);
         let other_references = files
             .into_par_iter()
@@ -268,6 +295,46 @@ fn references_for_search(
     } else {
         Some(references)
     }
+}
+
+fn resolved_declaration_range(db: &dyn Db, resolved: &ResolvedDefinition<'_>) -> Option<FileRange> {
+    match *resolved {
+        ResolvedDefinition::Definition(definition) => {
+            let module = parsed_module(db, definition.python_file(db)).load(db);
+            is_definition_declaration(db, definition, &module)
+                .then(|| definition.focus_range(db, &module))
+        }
+        ResolvedDefinition::FileWithRange(range) => (!range.range().is_empty()).then_some(range),
+        ResolvedDefinition::Module(_) => None,
+    }
+}
+
+fn is_definition_declaration(
+    db: &dyn SemanticDb,
+    definition: Definition<'_>,
+    module: &ParsedModuleRef,
+) -> bool {
+    let kind = definition.kind(db);
+    if kind
+        .category(definition.file(db).is_stub(db), module)
+        .is_declaration()
+    {
+        return true;
+    }
+
+    let use_def = ty_python_core::use_def_map(db, definition.scope(db));
+    let has_explicit_declaration = use_def
+        .declarations_at_binding(definition)
+        .any(|declaration| declaration.declaration.definition().is_some());
+    !has_explicit_declaration
+        && use_def
+            .bindings_at_definition(definition)
+            .any(|prior_binding| {
+                matches!(
+                    prior_binding.binding,
+                    DefinitionState::Deleted | DefinitionState::Undefined
+                )
+            })
 }
 
 fn references_for_keyword_arguments_in_file(
@@ -1072,41 +1139,8 @@ impl<'a> LocalReferencesFinder<'a> {
             return false;
         };
 
-        let file = local_definition.file(db);
         let module = ruff_db::parsed::parsed_module(db, local_definition.python_file(db)).load(db);
-        let kind = local_definition.kind(db);
-        let category = kind.category(file.is_stub(db), &module);
-
-        if category.is_declaration() {
-            return true;
-        }
-
-        if self.binding_has_reachable_explicit_declaration(local_definition) {
-            return false;
-        }
-
-        self.binding_is_first_assignment_on_some_path(local_definition)
-    }
-
-    fn binding_has_reachable_explicit_declaration(&self, binding: Definition<'a>) -> bool {
-        let db = self.model.db();
-        let use_def = ty_python_core::use_def_map(db, binding.scope(db));
-        use_def
-            .declarations_at_binding(binding)
-            .any(|declaration| declaration.declaration.definition().is_some())
-    }
-
-    fn binding_is_first_assignment_on_some_path(&self, binding: Definition<'a>) -> bool {
-        let db = self.model.db();
-        let use_def = ty_python_core::use_def_map(db, binding.scope(db));
-        use_def
-            .bindings_at_definition(binding)
-            .any(|prior_binding| {
-                matches!(
-                    prior_binding.binding,
-                    DefinitionState::Deleted | DefinitionState::Undefined
-                )
-            })
+        is_definition_declaration(db, local_definition, &module)
     }
 }
 
