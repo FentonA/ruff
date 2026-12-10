@@ -11,6 +11,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use crate::checkers::ast::Checker;
 use crate::codes::Category;
 use crate::fix::edits::delete_stmt;
+use crate::rules::pyflakes::fixes::remove_exception_handler_assignment;
 use crate::{Edit, Fix, FixAvailability, Violation};
 
 /// ## What it does
@@ -48,6 +49,10 @@ use crate::{Edit, Fix, FixAvailability, Violation};
 ///
 /// This rule's fix is marked as unsafe because removing an unused variable assignment may
 /// delete comments that are attached to the assignment.
+///
+/// For an exception handler (`except ValueError as e:`), the fix removes `as e`. This is also
+/// unsafe: Python deletes `e` when the handler exits, so removing the alias can change what a
+/// later read of `e` refers to, or whether it raises.
 ///
 /// ## See also
 ///
@@ -161,6 +166,12 @@ where
 
 /// Generate a [`Edit`] to remove an unused variable assignment to a [`Binding`].
 fn remove_unused_variable(binding: &Binding, checker: &Checker) -> Option<Fix> {
+    // Exception handler (`except E as e:`): remove ` as e`, keeping the handler itself.
+    if binding.kind.is_bound_exception() {
+        return remove_exception_handler_assignment(binding, checker.source_tokens())
+            .ok()
+            .map(Fix::unsafe_edit);
+    }
     let node_id = binding.source?;
     let statement = checker.semantic().statement(node_id);
     let parent = checker.semantic().parent_statement(node_id);

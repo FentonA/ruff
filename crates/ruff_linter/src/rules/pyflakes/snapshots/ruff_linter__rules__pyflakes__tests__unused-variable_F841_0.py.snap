@@ -1,23 +1,6 @@
 ---
 source: crates/ruff_linter/src/rules/pyflakes/mod.rs
 ---
-F841 [*] Local variable `e` is assigned to but never used
- --> F841_0.py:3:22
-  |
-1 | try:
-2 |     1 / 0
-3 | except ValueError as e:
-  |                      ^
-4 |     pass
-  |
-help: Remove assignment to unused variable `e`
-  |
-2 |     1 / 0
-  - except ValueError as e:
-3 + except ValueError:
-4 |     pass
-  |
-
 F841 [*] Local variable `z` is assigned to but never used
   --> F841_0.py:16:5
    |

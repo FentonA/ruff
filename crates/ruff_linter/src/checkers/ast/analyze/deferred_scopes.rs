@@ -156,12 +156,27 @@ pub(crate) fn deferred_scopes(checker: &Checker) {
                 && !(scope.uses_locals() && scope.kind.is_function())
             {
                 let unused_bindings = scope
-                    .bindings()
-                    .map(|(name, binding_id)| (name, checker.semantic().binding(binding_id)))
-                    .filter_map(|(name, binding)| {
-                        if (binding.kind.is_assignment()
-                            || binding.kind.is_named_expr_assignment()
-                            || binding.kind.is_with_item_var())
+                    .all_bindings()
+                    .map(|(name, binding_id)| {
+                        let is_current = scope.get(name) == Some(binding_id);
+                        (name, is_current, checker.semantic().binding(binding_id))
+                    })
+                    .filter_map(|(name, is_current, binding)| {
+                        // Only the current binding of a name is checked for assignments, so
+                        // `x = 1; x = 2; return x` doesn't report the first `x`. An `except ... as
+                        // e` binding is never current: at the end of the handler, the checker
+                        // shadows it with an `UnboundException` binding, because Python deletes
+                        // `e` when the handler exits.
+                        let is_candidate = if binding.kind.is_bound_exception() {
+                            true
+                        } else {
+                            is_current
+                                && (binding.kind.is_assignment()
+                                    || binding.kind.is_named_expr_assignment()
+                                    || binding.kind.is_with_item_var())
+                        };
+
+                        if is_candidate
                             && binding.is_unused()
                             && !binding.is_nonlocal()
                             && !binding.is_global()

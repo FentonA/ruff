@@ -430,7 +430,8 @@ mod tests {
     fn undefined_exception_name() {
         // Exception names can't be used after the except: block.
         //
-        // The exc variable is unused inside the exception handler.
+        // The exc variable is unused inside the exception handler, but F841 does not report
+        // module-level bindings.
         flakes(
             r"
         try:
@@ -439,7 +440,7 @@ mod tests {
             pass
         exc
         ",
-            &[Rule::UnusedVariable, Rule::UndefinedName],
+            &[Rule::UndefinedName],
         );
     }
 
@@ -448,7 +449,8 @@ mod tests {
         // Exception names are unbound after the `except:` block.
         //
         // Last line will raise UnboundLocalError.
-        // The exc variable is unused inside the exception handler.
+        // The exc variable is unused inside the exception handler, but F841 does not report
+        // module-level bindings.
         flakes(
             r"
         try:
@@ -458,7 +460,7 @@ mod tests {
         print(exc)
         exc = 'Original value'
         ",
-            &[Rule::UnusedVariable, Rule::UndefinedName],
+            &[Rule::UndefinedName],
         );
     }
 
@@ -817,7 +819,7 @@ mod tests {
         try: pass
         except Exception as fu: pass
         ",
-            &[Rule::RedefinedWhileUnused, Rule::UnusedVariable],
+            &[Rule::RedefinedWhileUnused],
         );
     }
 

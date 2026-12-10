@@ -210,34 +210,34 @@ target-version = "py315"
 lint.select = ["F"]
 ```
 
+### Module-level exception target
+
+Like other module-level bindings, an unused exception target at module scope is not reported. After
+the handler, `e` refers to the earlier module binding again.
+
+```py
+e = None
+
+try:
+    1 / 0
+except ZeroDivisionError as e:  # ok
+    pass
+
+print(e)
+```
+
 ### Builtin after an exception target
 
-The exception target `len` is unused. After the handler, `len` resolves to the built-in function;
-Ruff safely removes the unused target.
+The module-level exception target `len` is not reported. After the handler, `len` resolves to the
+built-in function.
 
 ```py
 try:
     pass
-# snapshot: unused-variable
-except Exception as len:
+except Exception as len:  # ok
     pass
 
 print(len)
-```
-
-```snapshot
-error[F841]: Local variable `len` is assigned to but never used
- --> src/mdtest_snippet.py:4:21
-  |
-4 | except Exception as len:
-  |                     ^^^
-help: Remove assignment to unused variable `len`
-  |
-3 | # snapshot: unused-variable
-  - except Exception as len:
-4 + except Exception:
-5 |     pass
-  |
 ```
 
 ### Class implicit __qualname__
@@ -355,6 +355,7 @@ help: Remove assignment to unused variable `x`
 7 +     except Exception:
 8 |         pass
   |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 ### Two exception targets shadow a local binding
@@ -393,6 +394,7 @@ help: Remove assignment to unused variable `x`
 7 +     except ValueError:
 8 |         pass
   |
+note: This is an unsafe fix and may change runtime behavior
 
 
 error[F841]: Local variable `x` is assigned to but never used
@@ -407,6 +409,7 @@ help: Remove assignment to unused variable `x`
 10 +     except ImportError:
 11 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 ### Nested exception targets and a module binding
@@ -448,6 +451,7 @@ help: Remove assignment to unused variable `x`
 8 +     except ValueError:
 9 |         pass
   |
+note: This is an unsafe fix and may change runtime behavior
 
 
 error[F841]: Local variable `x` is assigned to but never used
@@ -462,11 +466,12 @@ help: Remove assignment to unused variable `x`
 15 +         except ValueError:
 16 |             pass
    |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 ### Exception target and a module binding
 
-An exception target makes the name local to the function. Ruff marks removal of the unused target as safe and reports the later read as a local name referenced before assignment.
+An exception target makes the name local to the function. Ruff reports the unused target and reports the later read as a local name referenced before assignment.
 
 ```py
 x = 1
@@ -496,6 +501,7 @@ help: Remove assignment to unused variable `x`
 8 +     except ValueError:
 9 |         pass
   |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 ### Repeated exception targets
@@ -536,6 +542,7 @@ help: Remove assignment to unused variable `x`
 14 +     except ValueError:
 15 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 ### Exception target and a class binding
@@ -570,6 +577,7 @@ help: Remove assignment to unused variable `x`
 8 +         except ValueError:
 9 |             pass
   |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 ## Context manager targets
@@ -971,7 +979,7 @@ target-version = "py315"
 lint.select = ["F841"]
 ```
 
-An unused exception alias can be removed safely, including a tuple exception type and irregular spacing before the colon.
+An unused exception alias is reported, including with a tuple exception type and irregular spacing before the colon. Removing the alias is an unsafe fix: when the handler exits, Python deletes the name, so removing `as x` changes whether a later read of `x` succeeds.
 
 ```py
 def f():
@@ -1001,6 +1009,7 @@ help: Remove assignment to unused variable `x1`
 5 +     except ValueError:
 6 |         pass
   |
+note: This is an unsafe fix and may change runtime behavior
 
 
 error[F841]: Local variable `x2` is assigned to but never used
@@ -1015,6 +1024,7 @@ help: Remove assignment to unused variable `x2`
 11 +     except (ValueError, ZeroDivisionError):
 12 |         pass
    |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 <!-- fmt:off -->
@@ -1042,6 +1052,7 @@ help: Remove assignment to unused variable `e`
 17 +     except A:
 18 |         print("oh no!")
    |
+note: This is an unsafe fix and may change runtime behavior
 ```
 
 <!-- fmt:on -->
